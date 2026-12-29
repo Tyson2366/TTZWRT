@@ -118,9 +118,6 @@ jobs:
             "CONFIG_PACKAGE_luci-app-vlmcsd=y" \
             "CONFIG_PACKAGE_luci-app-ramfree=y" \
             "CONFIG_PACKAGE_luci-app-zte-iptv=y" \
-            "CONFIG_PACKAGE_luci-app-zmesh=y" \
-            "CONFIG_PACKAGE_prplmesh=y" \
-            "CONFIG_PACKAGE_prplmesh-helper=y" \
             "CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" \
@@ -135,7 +132,7 @@ jobs:
           printf '%s\n' \
             default-settings autocore-arm luci-app-ssr-plus xray-core \
             luci-app-vsftpd luci-app-ksmbd luci-app-vlmcsd \
-            luci-app-ramfree luci-app-zte-iptv luci-app-zmesh prplmesh prplmesh-helper \
+            luci-app-ramfree luci-app-zte-iptv \
             luci-i18n-zte-iptv-zh-cn luci-i18n-ssr-plus-zh-cn luci-i18n-base-zh-cn \
             luci-app-package-manager luci-i18n-package-manager-zh-cn \
             firewall4 luci-app-firewall luci-i18n-firewall-zh-cn dnsmasq-full \
@@ -163,6 +160,9 @@ jobs:
           comm -23 want.txt have.txt | tee missing.txt
           if [ -s missing.txt ]; then
             echo "::warning::有 $(wc -l < missing.txt) 个包未能编入，见上方列表"
+          fi
+          if [ -s missing.txt ]; then
+            echo "::warning::上面这些包不会进固件，但编译会继续"
           fi
           grep -q "^CONFIG_PACKAGE_luci-app-ssr-plus=y" .config \
             || { echo "::error::ssr-plus 未生效，检查 helloworld"; exit 1; }
@@ -208,5 +208,5 @@ jobs:
           [ -z "$FILES" ] && { echo "::error::没有固件可发布"; exit 1; }
           gh release create "$TAG" $FILES \
             --title "ZWRT ${PROFILE} 全插件 #${RUN_NO}" \
-            --notes "机型 ${PROFILE}，源码 $(echo "${GITHUB_SHA}" | cut -c1-7)，插件：ssr-plus(xray+GeoData)+ksmbd+vsftpd+vlmcsd+ramfree+zte-iptv+zmesh。" \
+            --notes "机型 ${PROFILE}，源码 $(echo "${GITHUB_SHA}" | cut -c1-7)，插件：ssr-plus(xray+GeoData)+ksmbd+vsftpd+vlmcsd+ramfree+zte-iptv。" \
             || gh release upload "$TAG" $FILES --clobber
