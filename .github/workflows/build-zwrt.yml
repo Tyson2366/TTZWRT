@@ -14,6 +14,7 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
     steps:
@@ -24,6 +25,10 @@ jobs:
         run: |
           JSON=$(printf '%s' "$PROFILES" | tr -s ' ,' '\n\n' | sed '/^[[:space:]]*$/d' \
                  | python3 -c 'import sys,json;print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          if [ "$JSON" = "[]" ]; then
+            echo "::error::没有解析到机型，检查 profiles 输入"
+            exit 1
+          fi
           echo "matrix=$JSON" >> "$GITHUB_OUTPUT"
           echo "本次编译：$JSON"
 
@@ -95,6 +100,12 @@ jobs:
 
       - name: 编译
         run: make -j$(nproc) || make -j1 V=s
+
+      - name: 打印产物清单
+        run: |
+          echo "== 产物 =="
+          ls -lh bin/targets/zte/zx279133/*.bin bin/targets/zte/zx279133/*.itb 2>/dev/null || true
+          cat bin/targets/zte/zx279133/sha256sums 2>/dev/null || true
 
       - name: 上传固件
         uses: actions/upload-artifact@v4
