@@ -99,7 +99,7 @@ jobs:
           printf '%s\n' \
             "CONFIG_TARGET_zte=y" \
             "CONFIG_TARGET_zte_zx279133=y" \
-            "CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE}=y" \
+            "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${PROFILE}=y" \
             "CONFIG_TARGET_ROOTFS_INITRAMFS=y" \
             "CONFIG_TARGET_ROOTFS_SQUASHFS=y" \
             "CONFIG_JSON_OVERVIEW_IMAGE_INFO=y" \
@@ -115,7 +115,6 @@ jobs:
             "CONFIG_PACKAGE_xray-core=y" \
             "CONFIG_PACKAGE_luci-app-vsftpd=y" \
             "CONFIG_PACKAGE_luci-app-ksmbd=y" \
-            "CONFIG_PACKAGE_luci-app-openvpn-server=y" \
             "CONFIG_PACKAGE_luci-app-vlmcsd=y" \
             "CONFIG_PACKAGE_luci-app-ramfree=y" \
             "CONFIG_PACKAGE_luci-app-zte-iptv=y" \
@@ -135,7 +134,7 @@ jobs:
 
           printf '%s\n' \
             default-settings autocore-arm luci-app-ssr-plus xray-core \
-            luci-app-vsftpd luci-app-ksmbd luci-app-openvpn-server luci-app-vlmcsd \
+            luci-app-vsftpd luci-app-ksmbd luci-app-vlmcsd \
             luci-app-ramfree luci-app-zte-iptv luci-app-zmesh prplmesh prplmesh-helper \
             luci-i18n-zte-iptv-zh-cn luci-i18n-ssr-plus-zh-cn luci-i18n-base-zh-cn \
             luci-app-package-manager luci-i18n-package-manager-zh-cn \
@@ -144,8 +143,15 @@ jobs:
 
           make defconfig
 
-          grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE}=y" .config \
+          grep -q "^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${PROFILE}=y" .config \
             || { echo "::error::${PROFILE} 未在 .config 生效"; exit 1; }
+
+          # ovpn-dco 与本仓库 Linux 7.3 内核不兼容，一旦被任何包拉进来就直接终止，
+          # 省掉 1 小时编译时间。
+          grep -q "^CONFIG_PACKAGE_ovpn-dco=y" .config && {
+            echo "::error::ovpn-dco 仍被选中，检查 openvpn 相关依赖链"
+            exit 1
+          } || true
 
           grep -oE '^CONFIG_PACKAGE_[^=]+=y$' .config \
             | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort -u > have.txt
@@ -157,7 +163,7 @@ jobs:
           fi
           grep -q "^CONFIG_PACKAGE_luci-app-ssr-plus=y" .config \
             || { echo "::error::ssr-plus 未生效，检查 helloworld"; exit 1; }
-          grep -E "^CONFIG_(PACKAGE_(xray-core|luci-app-ksmbd|luci-app-vsftpd|luci-app-openvpn-server)|LUCI_LANG_zh)" .config || true
+          grep -E "^CONFIG_(PACKAGE_(xray-core|luci-app-ksmbd|luci-app-vsftpd|luci-app-vlmcsd|luci-app-ramfree)|LUCI_LANG_zh)" .config || true
 
       - name: 下载源码包
         run: make -j$(nproc) download || make -j1 download V=s
@@ -172,7 +178,7 @@ jobs:
           echo "== 插件包 =="
           find bin/targets/zte/zx279133/packages \
             \( -iname '*ssr-plus*' -o -iname '*xray*' \
-               -o -iname '*ksmbd*' -o -iname '*vsftpd*' -o -iname '*openvpn*' \
+               -o -iname '*ksmbd*' -o -iname '*vsftpd*' \
                -o -iname '*vlmcsd*' -o -iname '*ramfree*' -o -iname '*zte-iptv*' \) \
             2>/dev/null | head -40
           cat bin/targets/zte/zx279133/sha256sums 2>/dev/null || true
@@ -199,5 +205,5 @@ jobs:
           [ -z "$FILES" ] && { echo "::error::没有固件可发布"; exit 1; }
           gh release create "$TAG" $FILES \
             --title "ZWRT ${PROFILE} 全插件 #${RUN_NO}" \
-            --notes "机型 ${PROFILE}，源码 $(echo "${GITHUB_SHA}" | cut -c1-7)，插件：ssr-plus(xray+GeoData)+ksmbd+vsftpd+openvpn-server+vlmcsd+ramfree+zte-iptv+zmesh。" \
+            --notes "机型 ${PROFILE}，源码 $(echo "${GITHUB_SHA}" | cut -c1-7)，插件：ssr-plus(xray+GeoData)+ksmbd+vsftpd+vlmcsd+ramfree+zte-iptv+zmesh。" \
             || gh release upload "$TAG" $FILES --clobber
