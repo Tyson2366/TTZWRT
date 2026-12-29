@@ -99,7 +99,7 @@ jobs:
           printf '%s\n' \
             "CONFIG_TARGET_zte=y" \
             "CONFIG_TARGET_zte_zx279133=y" \
-            "CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${PROFILE}=y" \
+            "CONFIG_TARGET_zte_zx279133_DEVICE_${PROFILE}=y" \
             "CONFIG_TARGET_ROOTFS_INITRAMFS=y" \
             "CONFIG_TARGET_ROOTFS_SQUASHFS=y" \
             "CONFIG_JSON_OVERVIEW_IMAGE_INFO=y" \
@@ -143,15 +143,18 @@ jobs:
 
           make defconfig
 
-          grep -q "^CONFIG_TARGET_DEVICE_zte_zx279133_DEVICE_${PROFILE}=y" .config \
-            || { echo "::error::${PROFILE} 未在 .config 生效"; exit 1; }
+          # 兼容两种 device 符号写法，并把实际选中的机型打出来。
+          SELECTED=$(sed -n 's/^CONFIG_TARGET_\(DEVICE_\)\?zte_zx279133_DEVICE_\(.*\)=y$/\2/p' .config \
+                     | sort -u | tr '\n' ' ')
+          echo "已选机型：${SELECTED:-（无）}"
+          [ "$(echo $SELECTED)" = "$PROFILE" ] \
+            || { echo "::error::${PROFILE} 未在 .config 生效（实际选中：${SELECTED:-无}）"; exit 1; }
 
-          # ovpn-dco 与本仓库 Linux 7.3 内核不兼容，一旦被任何包拉进来就直接终止，
-          # 省掉 1 小时编译时间。
-          grep -q "^CONFIG_PACKAGE_ovpn-dco=y" .config && {
+          # ovpn-dco 与本仓库 Linux 7.3 内核不兼容，一旦被任何包拉进来就直接终止。
+          if grep -q "^CONFIG_PACKAGE_ovpn-dco=y" .config; then
             echo "::error::ovpn-dco 仍被选中，检查 openvpn 相关依赖链"
             exit 1
-          } || true
+          fi
 
           grep -oE '^CONFIG_PACKAGE_[^=]+=y$' .config \
             | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort -u > have.txt
