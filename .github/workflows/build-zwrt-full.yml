@@ -92,6 +92,17 @@ jobs:
           echo "== ssr-plus 翻译目录 =="
           ls package/helloworld/luci-app-ssr-plus/po | tr '\n' ' '; echo
 
+      # 两个机型是两个 job，会各自把全部源码包下一遍；缓存 dl/ 后
+      # 第二次起只拉增量，未命中时也等同于原来的行为。
+      - name: 缓存已下载源码
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: zwrt-dl-${{ matrix.profile }}-${{ github.sha }}
+          restore-keys: |
+            zwrt-dl-${{ matrix.profile }}-
+            zwrt-dl-
+
       - name: 写入配置并对比插件清单
         env:
           PROFILE: ${{ matrix.profile }}
