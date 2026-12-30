@@ -23,9 +23,11 @@
 #include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
 #include <linux/io.h>
+#include <linux/irqflags.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/preempt.h>
 #include <linux/rtnetlink.h>
 #include <net/flow_offload.h>
 #include <linux/pci.h>
@@ -661,6 +663,125 @@ static void zte_nnp_wed_notify_mt76_ba_downgrade(struct zte_nnp_woe_dev *w,
 	rcu_read_unlock();
 }
 
+static void zte_nnp_wed_ba_bar_purge_key_locked(struct zte_nnp_woe_dev *w,
+						u16 wcid, u8 tid)
+{
+	unsigned int i;
+
+	for (i = 0U; i < ZTE_NNP_WOE_BA_BAR_SLOTS; ++i) {
+		if (w->ba_bar_q[i].valid &&
+		    w->ba_bar_q[i].wcid == wcid &&
+		    w->ba_bar_q[i].tid == tid)
+			w->ba_bar_q[i].valid = 0U;
+	}
+}
+
+static void zte_nnp_wed_ba_bar_purge_key(struct zte_nnp_woe_dev *w,
+					 u16 wcid, u8 tid)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&w->ba_bar_lock, flags);
+	zte_nnp_wed_ba_bar_purge_key_locked(w, wcid, tid);
+	spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+}
+
+void zte_nnp_wed_ba_bar_quiesce(struct zte_nnp_woe_dev *w)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&w->ba_bar_lock, flags);
+	w->ba_bar_closing = true;
+	memset(w->ba_bar_q, 0, sizeof(w->ba_bar_q));
+	w->ba_bar_rr = 0U;
+	spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+	cancel_work_sync(&w->ba_bar_work);
+}
+
+void zte_nnp_wed_ba_bar_rearm(struct zte_nnp_woe_dev *w)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&w->ba_bar_lock, flags);
+	w->ba_bar_closing = false;
+	w->ba_bar_rr = 0U;
+	spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+}
+
+void zte_nnp_wed_ba_bar_work_fn(struct work_struct *work)
+{
+	struct zte_nnp_woe_dev *w = container_of(work, struct zte_nnp_woe_dev,
+						 ba_bar_work);
+	unsigned int budget = ZTE_NNP_WOE_BA_BAR_SLOTS * 2U;
+
+	while (budget--) {
+		const struct nnp_wifi_accel_ops *ops;
+		struct nnp_wifi_rx_ba_req req;
+		unsigned long flags;
+		unsigned int i, start;
+		u16 wcid = 0U, ssn = 0U;
+		u8 tid = 0U;
+		bool found = false;
+
+		spin_lock_irqsave(&w->ba_bar_lock, flags);
+		if (w->ba_bar_closing) {
+			memset(w->ba_bar_q, 0, sizeof(w->ba_bar_q));
+			w->ba_bar_rr = 0U;
+			spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+			return;
+		}
+		start = w->ba_bar_rr;
+		for (i = 0U; i < ZTE_NNP_WOE_BA_BAR_SLOTS; ++i) {
+			unsigned int idx = (start + i) %
+					   ZTE_NNP_WOE_BA_BAR_SLOTS;
+
+			if (!w->ba_bar_q[idx].valid)
+				continue;
+			wcid = w->ba_bar_q[idx].wcid;
+			tid = w->ba_bar_q[idx].tid;
+			ssn = w->ba_bar_q[idx].ssn;
+			w->ba_bar_q[idx].valid = 0U;
+			w->ba_bar_rr = (u8)((idx + 1U) %
+					    ZTE_NNP_WOE_BA_BAR_SLOTS);
+			found = true;
+			break;
+		}
+		spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+		if (!found)
+			return;
+
+		ops = READ_ONCE(w->nnp_ops);
+		if (ops && ops->rx_ba_cmd) {
+			memset(&req, 0, sizeof(req));
+			req.op = NNP_WIFI_RX_BA_BAR_SSN;
+			req.primary_wcid12 = wcid;
+			req.tid3 = tid;
+			req.ssn12 = ssn;
+			if (!ops->rx_ba_cmd(&req))
+				w->rx_ba_bar_done++;
+		}
+	}
+
+	{
+		unsigned long flags;
+		unsigned int i;
+		bool more = false;
+
+		spin_lock_irqsave(&w->ba_bar_lock, flags);
+		if (!w->ba_bar_closing) {
+			for (i = 0U; i < ZTE_NNP_WOE_BA_BAR_SLOTS; ++i) {
+				if (w->ba_bar_q[i].valid) {
+					more = true;
+					break;
+				}
+			}
+		}
+		spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+		if (more)
+			schedule_work(&w->ba_bar_work);
+	}
+}
+
 void zte_nnp_wed_ba_downgrade_work_fn(struct work_struct *work)
 {
 	struct zte_nnp_woe_dev *w = container_of(work, struct zte_nnp_woe_dev,
@@ -678,6 +799,7 @@ void zte_nnp_wed_ba_downgrade_work_fn(struct work_struct *work)
 		if (!mask)
 			continue;
 		for (tid = 0U; tid < 8U; ++tid) {
+			const struct nnp_wifi_accel_ops *ops;
 			struct nnp_wifi_rx_ba_req req;
 
 			if (!(mask & BIT(tid)))
@@ -686,8 +808,23 @@ void zte_nnp_wed_ba_downgrade_work_fn(struct work_struct *work)
 			req.op = NNP_WIFI_RX_BA_TEARDOWN;
 			req.primary_wcid12 = (u16)wcid;
 			req.tid3 = (u8)tid;
-			if (w->nnp_ops && w->nnp_ops->rx_ba_cmd)
-				(void)w->nnp_ops->rx_ba_cmd(&req);
+
+			mutex_lock(&w->ba_session_lock);
+			spin_lock_irqsave(&w->ba_bar_lock, flags);
+			w->ba_bar_busy_mask[wcid] |= (u8)BIT(tid);
+			zte_nnp_wed_ba_bar_purge_key_locked(w, (u16)wcid,
+							    (u8)tid);
+			spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+
+			ops = READ_ONCE(w->nnp_ops);
+			if (ops && ops->rx_ba_cmd)
+				(void)ops->rx_ba_cmd(&req);
+
+			spin_lock_irqsave(&w->ba_bar_lock, flags);
+			w->ba_bar_busy_mask[wcid] &= (u8)~BIT(tid);
+			spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+			mutex_unlock(&w->ba_session_lock);
+
 			w->rx_reo_flag9_downgrades++;
 			/*
 			 * V1-4: Reverse-sync RX BA ownership downgrade back to
@@ -951,6 +1088,7 @@ static void zte_nnp_wed_stop(struct mtk_wed_device *dev)
 		zte_nnp_woe_rx_didx_timer_stop(w);
 		zte_nnp_woe_rx_napi_disable(w);
 		cancel_delayed_work_sync(&w->rx_recycle_work);
+		zte_nnp_wed_ba_bar_quiesce(w);
 		cancel_work_sync(&w->ba_downgrade_work);
 	}
 	dev->running = false;
@@ -1000,6 +1138,7 @@ static void zte_nnp_wed_start(struct mtk_wed_device *dev, u32 irq_mask)
 		(void)dev->wlan.offload_enable(dev);
 	dev->running = true;
 	if (any_started) {
+		zte_nnp_wed_ba_bar_rearm(w);
 		zte_nnp_woe_rx_napi_enable(w);
 		zte_nnp_woe_rx_didx_timer_start(w);
 	}
@@ -1972,13 +2111,94 @@ static int zte_nnp_wed_rx_ba_session_cmd(struct mtk_wed_device *dev,
 					 struct mtk_wed_rx_ba_args *args)
 {
 	struct zte_nnp_woe_dev *w = zte_nnp_woe_get_singleton();
+	const struct nnp_wifi_accel_ops *ops;
 	struct nnp_wifi_rx_ba_req req;
+	unsigned long flags;
 	unsigned int i;
+	u16 evict_wcid = 0U;
+	u8 tid, evict_tid = 0U;
 	int ret;
 
 	(void)dev;
-	if (!w || !w->nnp_ops || !args)
+	ops = w ? READ_ONCE(w->nnp_ops) : NULL;
+	if (!ops || !ops->rx_ba_cmd || !args)
 		return -EINVAL;
+	if (args->primary_wcid == 0U ||
+	    args->primary_wcid >= NNP_WIFI_MAX_WCID)
+		return -EINVAL;
+	tid = (u8)(args->tid & 0x7U);
+
+	/*
+	 * Issue #742: `mt76_rx_aggr_reorder()` dispatches `MTK_WED_RX_BA_BAR`
+	 * from NAPI/softirq atomic context under `rcu_read_lock()`, while
+	 * `nnp_wifi_rx_ba_cmd()` acquires sleepable mutexes (`g_wifi_bind_lock`,
+	 * `datapath_lock`, `np_ind_lock`). Never sleep here — coalesce the
+	 * latest SSN per `(primary_wcid, tid)` and flush it from `ba_bar_work`
+	 * in process context.
+	 */
+	if (args->cmd == MTK_WED_RX_BA_BAR) {
+		int free_idx = -1;
+		bool queued = false;
+
+		spin_lock_irqsave(&w->ba_bar_lock, flags);
+		if (w->ba_bar_closing) {
+			spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+			return 0;
+		}
+		if (w->ba_bar_busy_mask[args->primary_wcid] & BIT(tid)) {
+			w->rx_ba_bar_suppressed++;
+			spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+			return 0;
+		}
+		for (i = 0U; i < ZTE_NNP_WOE_BA_BAR_SLOTS; ++i) {
+			if (w->ba_bar_q[i].valid) {
+				if (w->ba_bar_q[i].wcid == args->primary_wcid &&
+				    w->ba_bar_q[i].tid == tid) {
+					w->ba_bar_q[i].ssn = args->ssn & 0x0fffU;
+					w->rx_ba_bar_coalesced++;
+					queued = true;
+					break;
+				}
+			} else if (free_idx < 0) {
+				free_idx = (int)i;
+			}
+		}
+		if (!queued && free_idx >= 0) {
+			w->ba_bar_q[free_idx].wcid = args->primary_wcid;
+			w->ba_bar_q[free_idx].tid = tid;
+			w->ba_bar_q[free_idx].ssn = args->ssn & 0x0fffU;
+			w->ba_bar_q[free_idx].valid = 1U;
+			w->rx_ba_bar_queued++;
+			queued = true;
+		}
+		if (!queued)
+			w->rx_ba_bar_overflow++;
+		spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+		if (queued)
+			schedule_work(&w->ba_bar_work);
+		return 0;
+	}
+
+	if (args->cmd != MTK_WED_RX_BA_START &&
+	    args->cmd != MTK_WED_RX_BA_STOP)
+		return -EINVAL;
+
+	if (WARN_ON_ONCE(in_atomic() || irqs_disabled()))
+		return -EWOULDBLOCK;
+
+	/*
+	 * Serialize session SETUP/TEARDOWN against async BAR updates for the
+	 * same `(primary_wcid, tid)`: suppress new NAPI BAR enqueues while
+	 * draining `ba_bar_work` and executing `rx_ba_cmd()` so a stale BAR
+	 * arriving between `flush_work()` and `SETUP` can never corrupt the
+	 * newly allocated BAID's SSN window.
+	 */
+	mutex_lock(&w->ba_session_lock);
+	spin_lock_irqsave(&w->ba_bar_lock, flags);
+	w->ba_bar_busy_mask[args->primary_wcid] |= (u8)BIT(tid);
+	zte_nnp_wed_ba_bar_purge_key_locked(w, args->primary_wcid, tid);
+	spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+	flush_work(&w->ba_bar_work);
 
 	/*
 	 * `HAL-12 / FG-NNP-WED-19`: Clamp Wi-Fi 7 EHT 512/1024 windows to <= 256
@@ -1987,8 +2207,10 @@ static int zte_nnp_wed_rx_ba_session_cmd(struct mtk_wed_device *dev,
 	 * refuse hardware BA setup (`-EOPNOTSUPP`) to avoid `364 KiB` DDR overflow!
 	 */
 	if (args->cmd == MTK_WED_RX_BA_START && args->win_size > 256U) {
-		if (!READ_ONCE(w->eht_rx_win_clamp_en))
-			return -EOPNOTSUPP;
+		if (!READ_ONCE(w->eht_rx_win_clamp_en)) {
+			ret = -EOPNOTSUPP;
+			goto out_clear_busy;
+		}
 		args->win_size = 256U;
 		w->eht_win_clamped_cnt++;
 	}
@@ -1996,8 +2218,6 @@ static int zte_nnp_wed_rx_ba_session_cmd(struct mtk_wed_device *dev,
 	memset(&req, 0, sizeof(req));
 	if (args->cmd == MTK_WED_RX_BA_START)
 		req.op = NNP_WIFI_RX_BA_SETUP;
-	else if (args->cmd == MTK_WED_RX_BA_BAR)
-		req.op = NNP_WIFI_RX_BA_BAR_SSN;
 	else
 		req.op = NNP_WIFI_RX_BA_TEARDOWN;
 
@@ -2005,27 +2225,42 @@ static int zte_nnp_wed_rx_ba_session_cmd(struct mtk_wed_device *dev,
 	req.num_links = min_t(u8, args->link_cnt, NNP_WIFI_MAX_MLO_LINKS);
 	for (i = 0U; i < req.num_links; ++i)
 		req.link_wcids12[i] = args->link_wcids[i];
-	req.tid3 = args->tid;
+	req.tid3 = tid;
 	req.ssn12 = args->ssn;
 	req.win_size = args->win_size;
 	req.is_mlo_shared = (req.num_links > 1U) ? 1U : 0U;
 
-	ret = w->nnp_ops->rx_ba_cmd(&req);
+	ops = READ_ONCE(w->nnp_ops);
+	if (!ops || !ops->rx_ba_cmd) {
+		ret = -ENODEV;
+		goto out_clear_busy;
+	}
+	ret = ops->rx_ba_cmd(&req);
 	if (!ret && req.op == NNP_WIFI_RX_BA_SETUP) {
 		if (args->win_size == 0U)
 			args->win_size = 64U;
 		/*
 		 * V2-4: `nnp_wifi_rx_ba_cmd` already flushed & deleted the
-		 * evicted HW BAID synchronously under lock; only notify `mt76`
-		 * directly here (do NOT schedule async HW TEARDOWN, which could
-		 * race and tear down a freshly re-added BAID for the same key).
+		 * evicted HW BAID synchronously under lock; purge any stale
+		 * queued BAR for the evicted key and notify `mt76` after
+		 * releasing `ba_session_lock`.
 		 */
 		if (req.evicted && req.evicted_wcid12 > 0U &&
-		    req.evicted_wcid12 < NNP_WIFI_MAX_WCID)
-			zte_nnp_wed_notify_mt76_ba_downgrade(
-				w, req.evicted_wcid12,
-				(u8)(req.evicted_tid3 & 0x7U));
+		    req.evicted_wcid12 < NNP_WIFI_MAX_WCID) {
+			evict_wcid = req.evicted_wcid12;
+			evict_tid = (u8)(req.evicted_tid3 & 0x7U);
+			zte_nnp_wed_ba_bar_purge_key(w, evict_wcid, evict_tid);
+		}
 	}
+
+out_clear_busy:
+	spin_lock_irqsave(&w->ba_bar_lock, flags);
+	w->ba_bar_busy_mask[args->primary_wcid] &= (u8)~BIT(tid);
+	spin_unlock_irqrestore(&w->ba_bar_lock, flags);
+	mutex_unlock(&w->ba_session_lock);
+
+	if (evict_wcid)
+		zte_nnp_wed_notify_mt76_ba_downgrade(w, evict_wcid, evict_tid);
 	return ret;
 }
 
