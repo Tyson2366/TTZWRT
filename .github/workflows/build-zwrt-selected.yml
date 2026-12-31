@@ -2,7 +2,7 @@ name: Build ZWRT Selected Plugins
 
 # 在默认配置基础上只加这一组选装包（不加 helloworld 之外的东西，不做全插件清单）：
 #   ssr-plus(+xray/GeoData，mihomo 核心关闭) / nikki(自带 mihomo 核心) / ksmbd / vsftpd
-#   vlmcsd / ramfree / autocore-arm
+#   vlmcsd / ramfree / autocore
 # 其余全部保持 defconfig 默认，另外把 ksmbd 菜单从「服务」迁到「网络存储」（尽力而为，失败只告警）。
 #
 # 双触发（GitHub 不会把只在非默认分支上的 workflow_dispatch 工作流列进 Actions 侧栏，
@@ -200,7 +200,7 @@ jobs:
             "CONFIG_TARGET_ROOTFS_INITRAMFS=y" \
             "CONFIG_TARGET_ROOTFS_SQUASHFS=y" \
             "CONFIG_PACKAGE_default-settings=y" \
-            "CONFIG_PACKAGE_autocore-arm=y" \
+            "CONFIG_PACKAGE_autocore=y" \
             "CONFIG_PACKAGE_luci-app-ssr-plus=y" \
             "CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_Xray=y" \
             "CONFIG_PACKAGE_luci-app-ssr-plus_INCLUDE_GeoData=y" \
@@ -221,7 +221,7 @@ jobs:
           printf '%s\n' \
             luci-app-ssr-plus xray-core luci-app-nikki nikki \
             luci-app-ksmbd luci-app-vsftpd luci-app-vlmcsd luci-app-ramfree \
-            autocore-arm luci-i18n-ssr-plus-zh-cn luci-i18n-nikki-zh-cn luci-i18n-base-zh-cn \
+            autocore luci-i18n-ssr-plus-zh-cn luci-i18n-nikki-zh-cn luci-i18n-base-zh-cn \
             | sort -u > want.txt
           make defconfig
           SELECTED=$(sed -n "s/^CONFIG_TARGET_\(DEVICE_\)\?zte_${SUBTARGET}_DEVICE_\(.*\)=y$/\2/p" .config \
@@ -241,7 +241,7 @@ jobs:
             fi
           done < want.txt
           comm -23 want.txt have.txt > missing.txt
-          HARD="luci-app-ssr-plus luci-app-nikki nikki luci-app-ksmbd luci-app-vsftpd luci-app-vlmcsd luci-app-ramfree autocore-arm"
+          HARD="luci-app-ssr-plus luci-app-nikki nikki luci-app-ksmbd luci-app-vsftpd luci-app-vlmcsd luci-app-ramfree autocore"
           for p in $HARD; do
             grep -qx "$p" have.txt || { echo "::error::必需包 $p 没被选中，检查 feed 或依赖"; exit 1; }
           done
@@ -292,5 +292,5 @@ jobs:
           [ -z "$FILES" ] && { echo "::error::没有固件可发布"; exit 1; }
           gh release create "$TAG" $FILES \
             --title "ZWRT ${PROFILE} 选装版 #${RUN_NO}" \
-            --notes "机型 ${PROFILE}（subTarget ${SUBTARGET}），源码 $(echo "${GITHUB_SHA}" | cut -c1-7)。选装：ssr-plus(xray+GeoData，mihomo 关闭)、nikki(自带 mihomo)、ksmbd、vsftpd、vlmcsd、ramfree、autocore-arm；其余走 defconfig 默认。" \
+            --notes "机型 ${PROFILE}（subTarget ${SUBTARGET}），源码 $(echo "${GITHUB_SHA}" | cut -c1-7)。选装：ssr-plus(xray+GeoData，mihomo 关闭)、nikki(自带 mihomo)、ksmbd、vsftpd、vlmcsd、ramfree、autocore；其余走 defconfig 默认。" \
             || gh release upload "$TAG" $FILES --clobber
