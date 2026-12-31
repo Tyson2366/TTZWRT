@@ -1,8 +1,18 @@
-name: Build ZWRT Default (master)
+name: Build ZWRT Default
 
 # 纯默认编译：只选机型 → make defconfig → 编译 → 出 initramfs.itb + squashfs sysupgrade.bin。
 # 不做任何插件加料、不改 LuCI 菜单、不拉第三方 feed 包（无 helloworld / ssr-plus / ksmbd 之类）。
+#
+# 双触发：
+#   1) push 到 build-master 且改动本文件 → 自动跑一次（首次注册靠这个，GitHub 不会把只在
+#      非默认分支上的 workflow_dispatch 工作流列进 Actions 侧栏）。跑过一次后就会出现在列表里。
+#   2) workflow_dispatch → 手动跑，可自定义机型 slug。
 on:
+  push:
+    branches:
+      - build-master
+    paths:
+      - ".github/workflows/build-zwrt-default.yml"
   workflow_dispatch:
     inputs:
       profiles:
@@ -12,6 +22,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: zwrt-default-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   prepare:
@@ -28,7 +42,7 @@ jobs:
       - name: 生成机型矩阵（含 subTarget）
         id: gen
         env:
-          PROFILES: ${{ inputs.profiles }}
+          PROFILES: "${{ inputs.profiles || 'zte_f7005mv3 cmdc_hx5-fm1pro' }}"
         run: |
           python3 - <<'PY'
           import json, os, pathlib, re, sys
