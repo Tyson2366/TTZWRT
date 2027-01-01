@@ -4,6 +4,9 @@ name: Build ZWRT Selected Plugins
 #   ssr-plus(+xray/GeoData，mihomo 核心关闭) / nikki(自带 mihomo 核心) / ksmbd / vsftpd
 #   vlmcsd / ramfree / autocore
 # 其余全部保持 defconfig 默认，另外把 ksmbd 菜单从「服务」迁到「网络存储」（尽力而为，失败只告警）。
+# 并顺带修掉一个镜像问题：nikki 作为第三方 feed 会被写进 distfeeds.list，
+# 但镜像站没有 packages/<arch>/nikki/packages.adb，导致系统里 apk update 报 wget error 8，
+# 这里用 base-files 的 uci-defaults 在首次启动时注释掉这一行。
 #
 # 双触发（GitHub 不会把只在非默认分支上的 workflow_dispatch 工作流列进 Actions 侧栏，
 # 默认分支是 next，所以靠 push 触发完成首次注册并顺带跑一次）：
@@ -176,6 +179,23 @@ jobs:
             echo "::warning::没找到 admin/services/ksmbd 菜单键，本次不迁移（可能是上游键名变了）"
           fi
           grep -rn '"admin/\(nas\|services\)/ksmbd' feeds/luci package 2>/dev/null | head -5 || true
+
+      - name: 首启自动摘掉失效的 nikki 源
+        run: |
+          # 原因：nikki 是第三方 feed，构建时会被写进 /etc/apk/repositories.d/distfeeds.list，
+          # 但镜像站（vsean / immortalwrt / openwrt）的 packages/<arch>/nikki/packages.adb 并不存在，
+          # 导致系统里 apk update 直接失败：ERROR: wget: exited with error 8（exit code 1）。
+          # 处理：往 base-files 里塞一个 uci-defaults 脚本，首次启动时把这一行注释掉，其余源不动。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/99-drop-dead-nikki-feed <<'EOF'
+          #!/bin/sh
+          # 官方/镜像站不提供 nikki feed，留着会让 apk update 报 wget error 8
+          F=/etc/apk/repositories.d/distfeeds.list
+          [ -f "$F" ] && sed -i '/nikki\/packages\.adb/s/^[^#]/#&/' "$F"
+          exit 0
+          EOF
+          chmod +x package/base-files/files/etc/uci-defaults/99-drop-dead-nikki-feed
+          cat package/base-files/files/etc/uci-defaults/99-drop-dead-nikki-feed
 
       - name: 缓存已下载源码
         uses: actions/cache@v4
