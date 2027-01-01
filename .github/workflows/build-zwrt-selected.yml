@@ -8,7 +8,9 @@ name: Build ZWRT Selected Plugins
 #              luci-app-ttyd(网页终端)
 #              luci-app-zte-iptv(IPTV 套件) / luci-app-zte-oc(NPU·CCI·NPPT 频率)
 #              luci-app-zte-ops(只读诊断/流量账本/脱敏诊断包)
-#              luci-app-openvpn(OpenVPN 客户端/服务端，openssl 变体)
+#              luci-app-openvpn(OpenVPN 客户端/服务端，openssl 变体，DCO 关闭)
+# 注：openvpn 默认会带 DCO 加速（kmod-ovpn-backports），在 7.3.10 内核上编不过，
+#     这里显式 CONFIG_OPENVPN_openssl_ENABLE_DCO=n，只保留用户态 openvpn。
 # 其余全部保持 defconfig 默认，另外把 ksmbd 菜单从「服务」迁到「网络存储」（尽力而为，失败只告警）。
 # 并顺带修掉一个镜像问题：nikki 作为第三方 feed 会被写进 distfeeds.list，
 # 但镜像站没有 packages/<arch>/nikki/packages.adb，导致系统里 apk update 报 wget error 8，
@@ -309,6 +311,7 @@ jobs:
             "CONFIG_PACKAGE_zte-ops=y" \
             "CONFIG_PACKAGE_luci-app-openvpn=y" \
             "CONFIG_PACKAGE_openvpn-openssl=y" \
+            "CONFIG_OPENVPN_openssl_ENABLE_DCO=n" \
             "CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-nikki-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" \
@@ -330,6 +333,21 @@ jobs:
             luci-i18n-zte-oc-zh-cn luci-i18n-zte-ops-zh-cn luci-i18n-openvpn-zh-cn \
             | sort -u > want.txt
           make defconfig
+          # OpenVPN 的 DCO 加速会拉 kmod-ovpn-backports（即 package/feeds/packages/ovpn-dco），
+          # 这堆 out-of-tree 源码对 7.3.10 内核编不过（main.c: 'OVPN_MODULE_VERSION' undeclared，
+          # moduleparam.h 静态断言报错），上次 run #11 就是编译到最后才死在这。
+          # 上面已写 CONFIG_OPENVPN_openssl_ENABLE_DCO=n，这里再兜一层，防止被默认值 y 顶回来。
+          for k in CONFIG_PACKAGE_kmod-ovpn-backports CONFIG_OPENVPN_openssl_ENABLE_DCO; do
+            if grep -qx "${k}=y" .config; then
+              echo "::warning::${k}=y 被默认值顶回来了，强制改成 n"
+              sed -i "s/^${k}=y/${k}=n/" .config
+              make defconfig
+            fi
+          done
+          if grep -qx 'CONFIG_PACKAGE_kmod-ovpn-backports=y' .config; then
+            echo "::error::ovpn-dco 内核模块仍在 .config 里（内核 7.3.10 编不过），10 秒先失败，别等一个半小时"
+            exit 1
+          fi
           SELECTED=$(sed -n "s/^CONFIG_TARGET_\(DEVICE_\)\?zte_${SUBTARGET}_DEVICE_\(.*\)=y$/\2/p" .config \
                      | sort -u | tr '\n' ' ')
           echo "已选机型：${SELECTED:-（无）}"
