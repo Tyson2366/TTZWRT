@@ -3,9 +3,12 @@ name: Build ZWRT Selected Plugins
 # 在默认配置基础上只加这一组选装包（不做全插件清单）：
 #   代理/存储：ssr-plus(+xray/GeoData，mihomo 核心关闭) / nikki(自带 mihomo 核心)
 #              ksmbd / vsftpd / vlmcsd / ramfree / autocore
-#   本次新增：luci-app-zmesh(zmesh 主控+LuCI) / luci-app-ttyd(网页终端)
+#   本次新增：luci-theme-maofan + luci-app-maofan + maofan-data + maofan-stun
+#              (MaoFan 猫点饭 极简主题与家庭网络仪表盘，外部仓库 main 分支)
+#              luci-app-ttyd(网页终端)
 #              luci-app-zte-iptv(IPTV 套件) / luci-app-zte-oc(NPU·CCI·NPPT 频率)
 #              luci-app-zte-ops(只读诊断/流量账本/脱敏诊断包)
+#              luci-app-openvpn(OpenVPN 客户端/服务端，openssl 变体)
 # 其余全部保持 defconfig 默认，另外把 ksmbd 菜单从「服务」迁到「网络存储」（尽力而为，失败只告警）。
 # 并顺带修掉一个镜像问题：nikki 作为第三方 feed 会被写进 distfeeds.list，
 # 但镜像站没有 packages/<arch>/nikki/packages.adb，导致系统里 apk update 报 wget error 8，
@@ -167,6 +170,24 @@ jobs:
           git clone --depth=1 https://github.com/fw876/helloworld.git package/helloworld
           ls package/helloworld | head -20
 
+      - name: 引入 maofan 主题（luci-theme-maofan + 仪表盘）
+        run: |
+          # 上游说明：把仓库 packages/ 下的目录放到源码树 package/maofan/ 即可参与编译。
+          rm -rf /tmp/maofan package/maofan
+          git clone --depth=1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan
+          mkdir -p package/maofan
+          cp -r /tmp/maofan/packages/. package/maofan/
+          echo "== package/maofan 内容 =="
+          ls package/maofan
+          for d in luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
+            if [ -f "package/maofan/$d/Makefile" ]; then
+              echo "OK   $d"
+            else
+              echo "::error::maofan 缺 $d/Makefile，主题没法编"
+              exit 1
+            fi
+          done
+
       - name: ksmbd 菜单迁到「网络存储」（尽力而为）
         run: |
           n=0
@@ -200,19 +221,44 @@ jobs:
           chmod +x package/base-files/files/etc/uci-defaults/99-drop-dead-nikki-feed
           cat package/base-files/files/etc/uci-defaults/99-drop-dead-nikki-feed
 
+      - name: 首启默认切到 maofan 主题
+        run: |
+          # 主题包装好以后只是躺在 /www/luci-static/maofan，需要把 luci.main.mediaurlbase 指过去才生效。
+          # 只在目录真实存在时改，避免主题没编进去时把界面指到空白目录。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/98-set-maofan-theme <<'EOF'
+          #!/bin/sh
+          [ -d /www/luci-static/maofan ] || exit 0
+          uci -q get luci.main >/dev/null 2>&1 || exit 0
+          uci set luci.main.mediaurlbase='/luci-static/maofan'
+          uci commit luci
+          exit 0
+          EOF
+          chmod +x package/base-files/files/etc/uci-defaults/98-set-maofan-theme
+          cat package/base-files/files/etc/uci-defaults/98-set-maofan-theme
+
       - name: 选装包源码存在性预检
         run: |
-          # 只做提示，不阻断：把本次新增的 5 个插件在源码树里的位置打出来，
+          # 只做提示，不阻断：把外部引入的插件在源码树里的位置打出来，
           # 方便对比后面 make defconfig 的 MISS 到底是路径没有还是依赖没满足。
           for d in package/zte/luci-app-zte-iptv package/zte/luci-app-zte-oc \
-                   package/zte/luci-app-zte-ops package/fxfall/zmesh/luci-app-zmesh \
-                   package/fxfall/zmesh/zmesh; do
+                   package/zte/luci-app-zte-ops; do
             if [ -d "$d" ]; then echo "OK   $d"; else echo "::warning::missing dir $d"; fi
           done
           if [ -d feeds/luci/applications/luci-app-ttyd ]; then
             echo "OK   feeds/luci/applications/luci-app-ttyd"
           else
             echo "::warning::feeds/luci 里没有 luci-app-ttyd"
+          fi
+          if [ -d feeds/luci/applications/luci-app-openvpn ]; then
+            echo "OK   feeds/luci/applications/luci-app-openvpn"
+          else
+            echo "::warning::feeds/luci 里没有 luci-app-openvpn"
+          fi
+          if [ -d feeds/packages/net/openvpn ]; then
+            echo "OK   feeds/packages/net/openvpn"
+          else
+            echo "::warning::feeds/packages 里没有 openvpn 主包"
           fi
 
       - name: 缓存已下载源码
@@ -253,29 +299,35 @@ jobs:
             "CONFIG_PACKAGE_luci-app-ramfree=y" \
             "CONFIG_PACKAGE_luci-app-ttyd=y" \
             "CONFIG_PACKAGE_ttyd=y" \
-            "CONFIG_PACKAGE_luci-app-zmesh=y" \
-            "CONFIG_PACKAGE_zmesh=y" \
+            "CONFIG_PACKAGE_luci-theme-maofan=y" \
+            "CONFIG_PACKAGE_luci-app-maofan=y" \
+            "CONFIG_PACKAGE_maofan-data=y" \
+            "CONFIG_PACKAGE_maofan-stun=y" \
             "CONFIG_PACKAGE_luci-app-zte-iptv=y" \
             "CONFIG_PACKAGE_luci-app-zte-oc=y" \
             "CONFIG_PACKAGE_luci-app-zte-ops=y" \
             "CONFIG_PACKAGE_zte-ops=y" \
+            "CONFIG_PACKAGE_luci-app-openvpn=y" \
+            "CONFIG_PACKAGE_openvpn-openssl=y" \
             "CONFIG_PACKAGE_luci-i18n-ssr-plus-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-nikki-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y" \
-            "CONFIG_PACKAGE_luci-i18n-zmesh-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-zte-iptv-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-zte-oc-zh-cn=y" \
             "CONFIG_PACKAGE_luci-i18n-zte-ops-zh-cn=y" \
+            "CONFIG_PACKAGE_luci-i18n-openvpn-zh-cn=y" \
             "CONFIG_PACKAGE_dnsmasq=n" \
             "CONFIG_PACKAGE_dnsmasq-full=y" > .config
           printf '%s\n' \
             luci-app-ssr-plus xray-core luci-app-nikki nikki \
             luci-app-ksmbd luci-app-vsftpd luci-app-vlmcsd luci-app-ramfree \
-            luci-app-ttyd luci-app-zmesh luci-app-zte-iptv luci-app-zte-oc luci-app-zte-ops \
+            luci-app-ttyd luci-app-zte-iptv luci-app-zte-oc luci-app-zte-ops \
+            luci-app-openvpn openvpn-openssl \
+            luci-theme-maofan luci-app-maofan maofan-data maofan-stun \
             autocore luci-i18n-ssr-plus-zh-cn luci-i18n-nikki-zh-cn luci-i18n-base-zh-cn \
-            luci-i18n-ttyd-zh-cn luci-i18n-zmesh-zh-cn luci-i18n-zte-iptv-zh-cn \
-            luci-i18n-zte-oc-zh-cn luci-i18n-zte-ops-zh-cn \
+            luci-i18n-ttyd-zh-cn luci-i18n-zte-iptv-zh-cn \
+            luci-i18n-zte-oc-zh-cn luci-i18n-zte-ops-zh-cn luci-i18n-openvpn-zh-cn \
             | sort -u > want.txt
           make defconfig
           SELECTED=$(sed -n "s/^CONFIG_TARGET_\(DEVICE_\)\?zte_${SUBTARGET}_DEVICE_\(.*\)=y$/\2/p" .config \
@@ -302,7 +354,8 @@ jobs:
             grep -qx "$p" have.txt || { echo "::error::必需包 $p 没被选中，检查 feed 或依赖"; exit 1; }
           done
           echo "== 本轮新增插件生效情况 =="
-          for p in luci-app-ttyd luci-app-zmesh luci-app-zte-iptv luci-app-zte-oc luci-app-zte-ops; do
+          for p in luci-app-ttyd luci-app-zte-iptv luci-app-zte-oc luci-app-zte-ops luci-app-openvpn \
+                   luci-theme-maofan luci-app-maofan maofan-data maofan-stun; do
             if grep -qx "$p" have.txt; then
               echo "OK   $p 已进镜像"
             else
@@ -330,8 +383,9 @@ jobs:
           find bin -path "*zte/${SUBTARGET}*" \
             \( -iname '*ssr-plus*' -o -iname '*xray*' -o -iname '*nikki*' \
                -o -iname '*ksmbd*' -o -iname '*vsftpd*' -o -iname '*vlmcsd*' \
-               -o -iname '*ramfree*' -o -iname '*ttyd*' -o -iname '*zmesh*' \
-               -o -iname '*zte-iptv*' -o -iname '*zte-oc*' -o -iname '*zte-ops*' \) \
+               -o -iname '*ramfree*' -o -iname '*ttyd*' -o -iname '*maofan*' \
+               -o -iname '*zte-iptv*' -o -iname '*zte-oc*' -o -iname '*zte-ops*' \
+               -o -iname '*openvpn*' \) \
             2>/dev/null | head -60 || true
           cat bin/targets/zte/${SUBTARGET}/sha256sums 2>/dev/null || true
 
@@ -358,5 +412,5 @@ jobs:
           [ -z "$FILES" ] && { echo "::error::没有固件可发布"; exit 1; }
           gh release create "$TAG" $FILES \
             --title "ZWRT ${PROFILE} 选装版 #${RUN_NO}" \
-            --notes "机型 ${PROFILE}（subTarget ${SUBTARGET}），源码 $(echo "${GITHUB_SHA}" | cut -c1-7)。选装：ssr-plus(xray+GeoData，mihomo 关闭)、nikki(自带 mihomo)、ksmbd、vsftpd、vlmcsd、ramfree、autocore、ttyd、zmesh(+LuCI)、zte-iptv、zte-oc、zte-ops；其余走 defconfig 默认。" \
+            --notes "机型 ${PROFILE}（subTarget ${SUBTARGET}），源码 $(echo "${GITHUB_SHA}" | cut -c1-7)。选装：ssr-plus(xray+GeoData，mihomo 关闭)、nikki(自带 mihomo)、ksmbd、vsftpd、vlmcsd、ramfree、autocore、ttyd、maofan 主题+仪表盘、zte-iptv、zte-oc、zte-ops、openvpn(openssl)；其余走 defconfig 默认。" \
             || gh release upload "$TAG" $FILES --clobber
