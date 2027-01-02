@@ -281,6 +281,43 @@ jobs:
             && echo "语法检查通过"
           cat package/base-files/files/etc/uci-defaults/99-luci-design-home-icon
 
+      - name: 首启放开 apk 未签名安装（本地插件上传不报错）
+        run: |
+          # 背景：apk v3 默认只信任已签名包，LuCI「上传安装」或命令行装自制 apk 会报
+          #   ERROR: UNTRUSTED signature / unsigned package
+          # 处理两步，都做成首启 uci-defaults，且幂等：
+          #   1) /etc/apk/config 里加一行 allow-untrusted（全局放行，追加不覆盖原有内容）
+          #   2) 给 LuCI 包管理器调用包装器 /usr/libexec/package-manager-call 的
+          #      `$cmd $action "$@"` 补上 --allow-untrusted（只影响 LuCI 的安装/卸载动作）
+          # 改完做 sh -n 语法自检，不通过就回滚成 .bak。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/97-apk-allow-untrusted <<'EOF'
+          #!/bin/sh
+          # 1) apk 全局放行未签名包
+          F=/etc/apk/config
+          mkdir -p /etc/apk
+          grep -qx 'allow-untrusted' "$F" 2>/dev/null || echo 'allow-untrusted' >> "$F"
+
+          # 2) LuCI 包管理器带上 --allow-untrusted
+          P=/usr/libexec/package-manager-call
+          if [ -f "$P" ] && ! grep -q -- '--allow-untrusted' "$P"; then
+            [ -f "$P.bak" ] || cp -a "$P" "$P.bak"
+            sed -i 's#$cmd $action "$@"#$cmd $action --allow-untrusted "$@"#' "$P"
+            if sh -n "$P" 2>/dev/null; then
+              :
+            else
+              echo "package-manager-call 语法自检失败，已回滚" >&2
+              [ -f "$P.bak" ] && cp -a "$P.bak" "$P"
+            fi
+          fi
+          rm -f /tmp/luci-indexcache.*
+          exit 0
+          EOF
+          chmod +x package/base-files/files/etc/uci-defaults/97-apk-allow-untrusted
+          sh -n package/base-files/files/etc/uci-defaults/97-apk-allow-untrusted \
+            && echo "语法检查通过"
+          cat package/base-files/files/etc/uci-defaults/97-apk-allow-untrusted
+
       - name: 选装包源码存在性预检
         run: |
           # 只做提示，不阻断：把外部引入的插件在源码树里的位置打出来，
