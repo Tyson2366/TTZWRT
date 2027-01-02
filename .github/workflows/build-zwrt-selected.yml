@@ -239,6 +239,48 @@ jobs:
           chmod +x package/base-files/files/etc/uci-defaults/98-set-maofan-theme
           cat package/base-files/files/etc/uci-defaults/98-set-maofan-theme
 
+      - name: 首启补 Design 主题的「主页」菜单图标
+        run: |
+          # 背景：luci-theme-design 的菜单图标是按英文 data-title（Status/System/...）
+          # 用 iconfont 的 :before content 画出来的；maofan 注入的「主页」菜单 title 是中文，
+          # 永远匹配不到任何规则，所以中文界面下「主页」这一项只剩纯文字。
+          # 这里塞一个 uci-defaults，首次启动只补「主页」一条规则，其余菜单保持主题原映射。
+          # 同时给 header.ut 的 style.css/dark.css 加 &qs=icon4 强制浏览器取新 CSS。
+          # 幂等：带 home-icon-only 标记就跳过；主题目录不在（换了别的主题）也直接跳过。
+          mkdir -p package/base-files/files/etc/uci-defaults
+          cat > package/base-files/files/etc/uci-defaults/99-luci-design-home-icon <<'EOF'
+          #!/bin/sh
+          [ -d /www/luci-static/design ] || exit 0
+          CSS=/www/luci-static/design/css/style.css
+          H=/usr/share/ucode/luci/template/themes/design/header.ut
+          MARK="home-icon-only"
+
+          if [ -f "$CSS" ] && ! grep -q "$MARK" "$CSS"; then
+          cat >> "$CSS" <<'CSSEOF'
+          /* home-icon-only: 只补「主页」图标，其余沿用主题原映射 */
+          .main > .main-left > .nav > li > a[data-title="主页"]:before,
+          .main > .main-left > .nav > .slide > a[data-title="主页"]:before,
+          .main > .main-left > .nav > li > a[href*="dashboard"]:before {
+            content: "\e6fa";
+            width: 1.2rem;
+            text-align: center;
+          }
+          CSSEOF
+          fi
+
+          if [ -f "$H" ]; then
+            sed -i 's|?v={{ theme_rev }}&qs=[^"]*"|?v={{ theme_rev }}\&qs=icon4"|g' "$H"
+            grep -q "qs=icon4" "$H" || sed -i 's|css/style.css?v={{ theme_rev }}"|css/style.css?v={{ theme_rev }}\&qs=icon4"|; s|css/dark.css?v={{ theme_rev }}"|css/dark.css?v={{ theme_rev }}\&qs=icon4"|' "$H"
+          fi
+
+          rm -f /tmp/luci-indexcache.*
+          exit 0
+          EOF
+          chmod +x package/base-files/files/etc/uci-defaults/99-luci-design-home-icon
+          sh -n package/base-files/files/etc/uci-defaults/99-luci-design-home-icon \
+            && echo "语法检查通过"
+          cat package/base-files/files/etc/uci-defaults/99-luci-design-home-icon
+
       - name: 选装包源码存在性预检
         run: |
           # 只做提示，不阻断：把外部引入的插件在源码树里的位置打出来，
